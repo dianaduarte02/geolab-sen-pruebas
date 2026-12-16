@@ -345,6 +345,21 @@ main{max-width:none!important;margin:0!important;padding:0!important}
 <label class="wide">Opciones de la lista (solo para lista, separadas por comas)<input id="sen-field-options" placeholder="Ej. Sí, No, Pendiente"/></label>
 <label class="sen-check"><input type="checkbox" id="sen-field-required"/> Campo obligatorio</label>
 </div><div class="buttons"><button class="primary" type="submit">Agregar campo</button></div></form></div></div>
+
+<div class="modalback" id="sen-archive-confirm-modal" aria-hidden="true">
+  <div class="modal" style="max-width:560px" role="dialog" aria-modal="true" aria-labelledby="sen-archive-confirm-title">
+    <div class="headline"><h2 id="sen-archive-confirm-title">Archivar expediente</h2><button type="button" id="sen-archive-confirm-close">Cerrar ×</button></div>
+    <p class="sub" id="sen-archive-confirm-description"></p>
+    <p class="sub" style="margin:10px 0">El expediente dejará de aparecer en el mapa y en los registros activos, pero permanecerá guardado para restaurarlo.</p>
+    <form id="sen-archive-confirm-form">
+      <label>Motivo del archivado (obligatorio, mínimo 5 caracteres)
+        <textarea id="sen-archive-reason" minlength="5" maxlength="500" required placeholder="Ej.: Registro de prueba duplicado" style="margin-top:5px"></textarea>
+      </label>
+      <div class="statusbar" id="sen-archive-confirm-feedback" role="alert" aria-live="assertive" hidden></div>
+      <div class="buttons"><button class="primary" type="submit" id="sen-archive-confirm-submit">Confirmar archivado</button><button type="button" id="sen-archive-confirm-cancel">Cancelar</button></div>
+    </form>
+  </div>
+</div>
 <div class="modalback" id="sen-archive-modal"><div class="modal" style="max-width:850px"><div class="headline"><h2>Expedientes archivados</h2><button type="button" id="sen-archive-close">Cerrar</button></div><p class="sub">Solo un administrador activo puede restaurar expedientes. No se borran los datos ni la información histórica.</p><div id="sen-archive-msg" class="statusbar"></div><div id="sen-archive-list"></div></div></div>
 <div class="modalback" id="sen-login-modal"><div class="modal" style="max-width:470px"><div class="headline"><h2>Ingreso de personal autorizado</h2><button id="sen-login-close" type="button">Cerrar</button></div><form id="sen-login-form"><label>Correo electrónico<input autocomplete="username" id="sen-email" required="" type="email"/></label><br/><label>Contraseña<input autocomplete="current-password" id="sen-password" required="" type="password"/></label><div class="buttons"><button class="primary" type="submit">Iniciar sesión</button></div></form></div></div><div class="modalback" id="sen-users-modal"><div class="modal" style="max-width:820px"><div class="headline"><h2>Administración de usuarios</h2><button id="sen-users-close" type="button">Cerrar</button></div><p id="sen-profile">Administrador GEOlab</p><p class="sub">Solo los administradores activos pueden crear cuentas y habilitar o deshabilitar usuarios. Nunca compartas contraseñas.</p>
 <div class="buttons" style="margin:8px 0"><button type="button" id="sen-archive-open">Ver expedientes archivados</button></div><div id="sen-users-feedback" class="statusbar" role="status" aria-live="polite">Cargando usuarios…</div>
@@ -767,15 +782,50 @@ async function senLoadArchive(){const box=$('sen-archive-list');box.replaceChild
 }
 $('sen-archive-open').onclick=()=>{if(currentProfile?.role!=='admin')return;$('sen-archive-modal').classList.add('open');senLoadArchive()};
 $('sen-archive-close').onclick=()=>{$('sen-archive-modal').classList.remove('open')};
-$('sen-archive-record').onclick=async()=>{if(!authenticated||currentProfile?.role!=='admin'||!current)return;
- const r=records.find(x=>x.id===current);if(!r)return;
- const reason=prompt('Motivo obligatorio para archivar '+r.expediente+':');if(reason===null)return;
- if(reason.trim().length<5){alert('Ingresá un motivo de al menos 5 caracteres.');return}
- if(!confirm('¿Archivar '+r.expediente+'? Dejará de aparecer en el mapa y los listados, pero podrá restaurarse.'))return;
- const btn=$('sen-archive-record');btn.disabled=true;
- try{await request('rpc/archive_sen_event',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({p_event_id:r.id,p_reason:reason.trim()})});$('close-modal').click();await fetchRemote();notice('Expediente archivado. Podés restaurarlo desde Usuarios → Expedientes archivados.')}
- catch(err){status('No se pudo archivar: '+err.message,true,'edit-msg')}finally{btn.disabled=false}
-};
+// Archivado desde un diálogo integrado: muestra errores y confirma persistencia sin depender de prompt/confirm.
+let senPendingArchiveId=null;
+const senArchiveDialog=$('sen-archive-confirm-modal');
+const senArchiveFeedback=$('sen-archive-confirm-feedback');
+function senArchiveMessage(message,problem=false){senArchiveFeedback.hidden=!message;senArchiveFeedback.textContent=message||'';senArchiveFeedback.classList.toggle('error',problem)}
+function senArchiveClose(){if($('sen-archive-confirm-submit').disabled)return;senArchiveDialog.classList.remove('open');senArchiveDialog.setAttribute('aria-hidden','true');senPendingArchiveId=null;senArchiveMessage('')}
+$('sen-archive-record').addEventListener('click',()=>{
+  if(!authenticated||currentProfile?.role!=='admin'){
+    status('Para archivar debés iniciar sesión como administrador activo.',true,'edit-msg');return;
+  }
+  const r=records.find(x=>String(x.id)===String(current));
+  if(!r){status('No se encontró el expediente seleccionado. Cerrá y volvé a abrir la ficha.',true,'edit-msg');return;}
+  senPendingArchiveId=r.id;
+  $('sen-archive-confirm-description').textContent='Expediente '+r.expediente;
+  $('sen-archive-reason').value='';
+  senArchiveMessage('');
+  senArchiveDialog.classList.add('open');senArchiveDialog.setAttribute('aria-hidden','false');
+  $('sen-archive-reason').focus();
+});
+$('sen-archive-confirm-close').onclick=senArchiveClose;
+$('sen-archive-confirm-cancel').onclick=senArchiveClose;
+$('sen-archive-confirm-form').addEventListener('submit',async e=>{
+  e.preventDefault();
+  const reason=$('sen-archive-reason').value.trim();
+  if(reason.length<5){senArchiveMessage('Ingresá un motivo de al menos 5 caracteres.',true);return}
+  const id=senPendingArchiveId;
+  if(!id){senArchiveMessage('No se encontró el expediente. Volvé a abrir la ficha.',true);return}
+  const btn=$('sen-archive-confirm-submit');btn.disabled=true;
+  senArchiveMessage('Archivando expediente en Supabase…');
+  try{
+    await request('rpc/archive_sen_event',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({p_event_id:id,p_reason:reason})});
+    // Verificación independiente para evitar afirmar éxito sin persistencia.
+    const check=await request('events?select=id,archived_at,archived_reason&id=eq.'+encodeURIComponent(id));
+    if(!Array.isArray(check)||!check.length||!check[0].archived_at)throw Error('Supabase no confirmó el estado archivado; verificá permisos y funciones.');
+    senArchiveMessage('Expediente archivado correctamente.');
+    // Cerrar la ficha y recargar los datos visibles.
+    $('modalback').classList.remove('open');current=null;
+    await fetchRemote();
+    notice('Expediente archivado correctamente. Se puede restaurar desde Usuarios.');
+    senArchiveDialog.classList.remove('open');senArchiveDialog.setAttribute('aria-hidden','true');senPendingArchiveId=null;
+  }catch(err){senArchiveMessage('No se pudo archivar: '+(err?.message||String(err)),true);}
+  finally{btn.disabled=false}
+});
+
 
 initMap();update();showStorage();startup();
 initMap();update();
